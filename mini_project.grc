@@ -1,0 +1,481 @@
+options:
+  parameters:
+    author: abhin
+    catch_exceptions: 'True'
+    category: '[GRC Hier Blocks]'
+    cmake_opt: ''
+    comment: ''
+    copyright: ''
+    description: ''
+    gen_cmake: 'On'
+    gen_linking: dynamic
+    generate_options: qt_gui
+    hier_block_src_path: '.:'
+    id: untitled
+    max_nouts: '0'
+    output_language: python
+    placement: (0,0)
+    qt_qss_theme: ''
+    realtime_scheduling: ''
+    run: 'True'
+    run_command: '{python} -u {filename}'
+    run_options: prompt
+    sizing_mode: fixed
+    thread_safe_setters: ''
+    title: Not titled yet
+    window_size: (1000,1000)
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [8, 8]
+    rotation: 0
+    state: enabled
+
+blocks:
+- name: bw
+  id: variable
+  parameters:
+    comment: ''
+    value: '500000'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [320, 12.0]
+    rotation: 0
+    state: enabled
+- name: cen_freq
+  id: variable
+  parameters:
+    comment: ''
+    value: '868000000'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [416, 12.0]
+    rotation: 0
+    state: enabled
+- name: samp_rate
+  id: variable
+  parameters:
+    comment: ''
+    value: '1000000'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [200, 12]
+    rotation: 0
+    state: enabled
+- name: sf_init
+  id: variable
+  parameters:
+    comment: ''
+    value: '6'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [528, 12.0]
+    rotation: 0
+    state: enabled
+- name: epy_block_0
+  id: epy_block
+  parameters:
+    _source_code: "#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\n\"\"\"\nlora_sf_estimator_block.py\n\
+      ==========================\nGNU Radio OOT Python block \u2014 LoRa SF Estimator\
+      \ (Trial-and-Error Dechirp).\n\nScore boost\n-----------\nFor SF 6 and SF 7\
+      \ the raw dechirp score is multiplied by 1.5 AFTER the\nFFT, then compared against\
+      \ min_score.  No IQ amplitude scaling is done.\n\nOne-Shot Mode\n-------------\n\
+      The estimator emits detect_out exactly ONCE on the first confident\ndetection,\
+      \ then permanently goes idle.\n\"\"\"\n\nimport numpy as np\nimport pmt\nfrom\
+      \ collections import deque\nfrom typing import Dict, Tuple, Optional\n\ntry:\n\
+      \    import gnuradio.gr as gr\n    _GR_AVAILABLE = True\nexcept ImportError:\n\
+      \    _GR_AVAILABLE = False\n    class _FakeGR:\n        class sync_block:\n\
+      \            def __init__(self, name, in_sig, out_sig): pass\n        class\
+      \ log:\n            @staticmethod\n            def info(m):  print(\"[GR]\"\
+      , m)\n            @staticmethod\n            def warn(m):  print(\"[GR WARN]\"\
+      , m)\n    gr = _FakeGR()\n\n\n# Score multiplier applied to SF 6 and SF 7 after\
+      \ dechirp FFT\nSCORE_BOOST_SFS    = {6, 7}   # which SFs get the boost\nSCORE_BOOST_FACTOR\
+      \ = 1.5      # multiply raw score by this\n\n\n# \u2500\u2500\u2500\u2500\u2500\
+      \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+      \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+      \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+      \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+      \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n#\
+      \ DSP helpers\n# \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+      \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+      \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+      \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+      \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+      \u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\ndef _make_upchirp(sf: int, bw:\
+      \ float, fs: float) -> np.ndarray:\n    ts  = (2 ** sf) / bw\n    sps = int(round(ts\
+      \ * fs))\n    t   = np.arange(sps) / fs\n    ph  = 2 * np.pi * (-bw / 2 * t\
+      \ + (bw / (2 * ts)) * t ** 2)\n    return np.exp(1j * ph).astype(np.complex64)\n\
+      \n\ndef _dechirp_score(iq: np.ndarray, ref: np.ndarray) -> float:\n    \"\"\"\
+      \n    Raw peak/mean FFT ratio after dechirping.\n    No amplitude scaling \u2014\
+      \ boost is applied to the score afterwards.\n    \"\"\"\n    sps   = len(ref)\n\
+      \    n_sym = len(iq) // sps\n    if n_sym == 0:\n        return 0.0\n    segs\
+      \      = iq[: n_sym * sps].reshape(n_sym, sps)\n    dechirped = segs * np.conj(ref)\n\
+      \    spectra   = np.abs(np.fft.fft(dechirped, axis=1)) ** 2\n    peak      =\
+      \ spectra.max(axis=1)\n    mean      = spectra.mean(axis=1)\n    return float(np.mean(peak\
+      \ / (mean + 1e-20)))\n\n\ndef estimate_sf(\n    iq:     np.ndarray,\n    fs:\
+      \     float,\n    bw:     float,\n    sf_min: int = 5,\n    sf_max: int = 12,\n\
+      ) -> Tuple[int, float, Dict[int, float]]:\n    \"\"\"\n    Trial-and-error SF\
+      \ estimator.\n\n    For SF 6 and SF 7: raw score is multiplied by 1.5 after\
+      \ the FFT.\n    For all other SFs: raw score is used unchanged.\n\n    Returns\n\
+      \    -------\n    sf_est    : estimated SF\n    best_score: boosted score of\
+      \ winning SF\n    all_scores: dict {sf: boosted_score} for all candidates\n\
+      \    \"\"\"\n    best_sf    = sf_min\n    best_score = -1.0\n    all_scores:\
+      \ Dict[int, float] = {}\n\n    for sf in range(sf_min, sf_max + 1):\n      \
+      \  ref        = _make_upchirp(sf, bw, fs)\n        raw_score  = _dechirp_score(iq,\
+      \ ref)\n\n        # Apply 1.5x boost to SF 6 and SF 7 only\n        if sf in\
+      \ SCORE_BOOST_SFS:\n            score = raw_score * SCORE_BOOST_FACTOR\n   \
+      \     else:\n            score = raw_score\n\n        all_scores[sf] = round(score,\
+      \ 2)\n\n        if score > best_score:\n            best_score = score\n   \
+      \         best_sf    = sf\n\n    return best_sf, best_score, all_scores\n\n\n\
+      # \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+      \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+      \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+      \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+      \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+      \u2500\u2500\u2500\u2500\n# GNU Radio block\n# \u2500\u2500\u2500\u2500\u2500\
+      \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+      \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+      \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+      \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+      \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\n\
+      class lora_sf_estimator(gr.sync_block):\n    \"\"\"\n    LoRa SF Estimator \u2014\
+      \ trial-and-error dechirp, SF 5..12.\n\n    SF 6 and SF 7 scores are multiplied\
+      \ by 1.5 after the FFT before\n    comparing against min_score and selecting\
+      \ the best SF.\n\n    ONE-SHOT: emits detect_out once, then goes idle.\n   \
+      \ \"\"\"\n\n    __name__     = \"LoRa_SF_Estimator\"\n    __category__ = \"\
+      [LoRa]\"\n\n    def __init__(\n        self,\n        samp_rate:      float\
+      \ = 500_000,\n        bandwidth:      float = 125_000,\n        sf_min:    \
+      \     int   = 5,\n        sf_max:         int   = 12,\n        threshold_db:\
+      \   float = 6.0,\n        pre_trigger_ms: float = 5.0,\n        capture_ms:\
+      \     float = 500.0,\n        min_score:      float = 30.0,\n        cooldown_ms:\
+      \    float = 200.0,\n        noise_alpha:    float = 0.05,\n    ):\n       \
+      \ gr.sync_block.__init__(\n            self,\n            name    = \"LoRa SF\
+      \ Estimator\",\n            in_sig  = [np.complex64],\n            out_sig =\
+      \ [np.float32],\n        )\n\n        self._fs         = float(samp_rate)\n\
+      \        self._bw         = float(bandwidth)\n        self._sf_min     = int(sf_min)\n\
+      \        self._sf_max     = int(sf_max)\n        self._thresh_lin = 10 ** (threshold_db\
+      \ / 10)\n        self._pre_n      = max(1, int(pre_trigger_ms * 1e-3 * self._fs))\n\
+      \        self._capture_n  = int(capture_ms * 1e-3 * self._fs)\n        self._min_score\
+      \  = float(min_score)\n        self._cooldown_n = int(cooldown_ms * 1e-3 * self._fs)\n\
+      \        self._alpha      = float(noise_alpha)\n\n        self._refs: Dict[int,\
+      \ np.ndarray] = {\n            sf: _make_upchirp(sf, self._bw, self._fs)\n \
+      \           for sf in range(self._sf_min, self._sf_max + 1)\n        }\n\n \
+      \       self._ring            = deque(maxlen=self._pre_n)\n        self._post:\
+      \ list      = []\n        self._triggered       = False\n        self._noise_power\
+      \     = None\n        self._trigger_offset  = 0\n        self._cooldown_remain\
+      \ = 0\n        self._watchdog_limit  = 2 * self._capture_n\n        self._current_sf\
+      \      = 0\n        self._n_detections    = 0\n        self._n_rejected    \
+      \  = 0\n        self._sf_emitted      = False\n\n        self.message_port_register_out(pmt.intern(\"\
+      detect_out\"))\n\n    # ------------------------------------------------------------------\
+      \ #\n\n    def _update_noise(self, idle_samples: np.ndarray):\n        if len(idle_samples)\
+      \ == 0:\n            return\n        block_power = float(np.mean(np.abs(idle_samples)\
+      \ ** 2))\n        if self._noise_power is None:\n            self._noise_power\
+      \ = block_power + 1e-20\n            return\n        n       = len(idle_samples)\n\
+      \        alpha_b = 1.0 - (1.0 - self._alpha) ** n\n        self._noise_power\
+      \ = (\n            alpha_b * block_power + (1.0 - alpha_b) * self._noise_power\n\
+      \        )\n        self._noise_power = max(self._noise_power, 1e-20)\n\n  \
+      \  def _emit(self, sf: int, score: float, all_scores: dict, offset: int):\n\
+      \        ts = (2 ** sf) / self._bw\n        for key, val in [\n            (\"\
+      lora_sf\",    pmt.from_long(sf)),\n            (\"lora_score\", pmt.from_double(score)),\n\
+      \            (\"lora_ts\",    pmt.from_double(ts)),\n        ]:\n          \
+      \  self.add_item_tag(0, offset, pmt.intern(key), val,\n                    \
+      \          pmt.intern(\"lora_sf_estimator\"))\n        msg = pmt.make_dict()\n\
+      \        for k, v in [\n            (\"sf\",     pmt.from_long(sf)),\n     \
+      \       (\"score\",  pmt.from_double(score)),\n            (\"ts_ms\",  pmt.from_double(ts\
+      \ * 1e3)),\n            (\"offset\", pmt.from_uint64(offset)),\n        ]:\n\
+      \            msg = pmt.dict_add(msg, pmt.intern(k), v)\n        sub = pmt.make_dict()\n\
+      \        for s, sc in all_scores.items():\n            sub = pmt.dict_add(sub,\
+      \ pmt.intern(f\"sf{s}\"), pmt.from_double(sc))\n        msg = pmt.dict_add(msg,\
+      \ pmt.intern(\"all_scores\"), sub)\n        self.message_port_pub(pmt.intern(\"\
+      detect_out\"), msg)\n\n    def _reset_trigger(self):\n        self._triggered\
+      \ = False\n        self._post      = []\n\n    # ------------------------------------------------------------------\
+      \ #\n\n    def work(self, input_items, output_items):\n        inp = input_items[0]\n\
+      \        out = output_items[0]\n        n   = len(inp)\n\n        out[:n] =\
+      \ np.float32(self._current_sf)\n\n        if self._sf_emitted:\n           \
+      \ return n\n\n        if self._cooldown_remain >= n:\n            self._cooldown_remain\
+      \ -= n\n            return n\n        start = self._cooldown_remain\n      \
+      \  self._cooldown_remain = 0\n\n        work_inp    = inp[start:]\n        base_offset\
+      \ = self.nitems_written(0) + start\n        idle_parts  = []\n\n        for\
+      \ i, sample in enumerate(work_inp):\n            if self._sf_emitted:\n    \
+      \            break\n\n            abs_offset = base_offset + i\n           \
+      \ power      = float(abs(sample) ** 2)\n\n            if not self._triggered:\n\
+      \                idle_parts.append(sample)\n                self._ring.append(sample)\n\
+      \                if (self._noise_power is not None and\n                   \
+      \     power > self._thresh_lin * self._noise_power):\n                    self._triggered\
+      \      = True\n                    self._trigger_offset = abs_offset\n     \
+      \               self._post           = [sample]\n                    idle_parts.pop()\n\
+      \            else:\n                self._post.append(sample)\n\n          \
+      \      if len(self._post) > self._watchdog_limit:\n                    gr.log.warn(\"\
+      [LoRa SF Estimator] watchdog fired \u2014 resetting\")\n                   \
+      \ self._reset_trigger()\n                    continue\n\n                if\
+      \ len(self._post) >= self._capture_n:\n                    capture = np.concatenate([\n\
+      \                        np.array(self._ring, dtype=np.complex64),\n       \
+      \                 np.array(self._post, dtype=np.complex64),\n              \
+      \      ])\n                    trigger_off = self._trigger_offset\n        \
+      \            self._reset_trigger()\n\n                    best_sf    = self._sf_min\n\
+      \                    best_score = -1.0\n                    all_scores: Dict[int,\
+      \ float] = {}\n\n                    for sf in range(self._sf_min, self._sf_max\
+      \ + 1):\n                        ref       = self._refs[sf]\n              \
+      \          raw_score = _dechirp_score(capture, ref)\n\n                    \
+      \    # \u2500\u2500 1.5x score boost for SF 6 and SF 7 \u2500\u2500\u2500\u2500\
+      \u2500\u2500\u2500\n                        if sf in SCORE_BOOST_SFS:\n    \
+      \                        score = raw_score * SCORE_BOOST_FACTOR\n          \
+      \                  boost_tag = f\"  [score x{SCORE_BOOST_FACTOR} \u2192 raw={raw_score:.1f}]\"\
+      \n                        else:\n                            score     = raw_score\n\
+      \                            boost_tag = \"\"\n\n                        all_scores[sf]\
+      \ = round(score, 1)\n                        gr.log.info(\n                \
+      \            f\"[LoRa SF Estimator]\"\n                            f\"  trial\
+      \ SF={sf:2d}  score={score:8.1f}{boost_tag}\"\n                        )\n \
+      \                       if score > best_score:\n                           \
+      \ best_score = score\n                            best_sf    = sf\n\n      \
+      \              # \u2500\u2500 confidence gate \u2500\u2500\u2500\u2500\u2500\
+      \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+      \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+      \n                    if best_score < self._min_score:\n                   \
+      \     self._n_rejected     += 1\n                        self._cooldown_remain\
+      \ = self._cooldown_n\n                        gr.log.info(\n               \
+      \             f\"[LoRa SF Estimator] REJECTED  \"\n                        \
+      \    f\"best_score={best_score:.1f} < {self._min_score}  \"\n              \
+      \              f\"(noise-only, rejected #{self._n_rejected})\"\n           \
+      \             )\n                        continue\n\n                    # \u2500\
+      \u2500 ONE-SHOT accepted detection \u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+      \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n \
+      \                   self._n_detections += 1\n                    self._current_sf\
+      \    = best_sf\n                    self._sf_emitted    = True\n\n         \
+      \           out[:n] = np.float32(self._current_sf)\n                    self._emit(best_sf,\
+      \ best_score, all_scores, trigger_off)\n\n                    score_str = \"\
+      \  \".join(\n                        f\"SF{s}:{v:7.1f}\" for s, v in all_scores.items()\n\
+      \                    )\n                    gr.log.info(\n                 \
+      \       f\"[LoRa SF Estimator] *** SF LOCKED (one-shot) ***  \"\n          \
+      \              f\"SF={best_sf}  score={best_score:.1f}  \"\n               \
+      \         f\"Ts={(2**best_sf/self._bw)*1e3:.3f}ms  \"\n                    \
+      \    f\"offset={trigger_off}  \"\n                        f\"detection #{self._n_detections}\\\
+      n\"\n                        f\"    {score_str}\\n\"\n                     \
+      \   f\"[LoRa SF Estimator] Estimator is now IDLE\"\n                    )\n\n\
+      \        if idle_parts:\n            self._update_noise(np.array(idle_parts,\
+      \ dtype=np.complex64))\n\n        return n\n\n    # ------------------------------------------------------------------\
+      \ #\n\n    def set_samp_rate(self, v):\n        self._fs   = float(v)\n    \
+      \    self._refs = {sf: _make_upchirp(sf, self._bw, self._fs)\n             \
+      \         for sf in range(self._sf_min, self._sf_max + 1)}\n\n    def set_bandwidth(self,\
+      \ v):\n        self._bw   = float(v)\n        self._refs = {sf: _make_upchirp(sf,\
+      \ self._bw, self._fs)\n                      for sf in range(self._sf_min, self._sf_max\
+      \ + 1)}\n\n    def set_threshold_db(self, v):    self._thresh_lin = 10 ** (float(v)\
+      \ / 10)\n    def set_min_score(self, v):       self._min_score  = float(v)\n\
+      \    def set_cooldown_ms(self, v):     self._cooldown_n = int(float(v)*1e-3*self._fs)\n\
+      \n    def get_current_sf(self)       -> int:   return self._current_sf\n   \
+      \ def get_number(self)           -> float: return float(self._current_sf)\n\
+      \    def get_n_detections(self)     -> int:   return self._n_detections\n  \
+      \  def get_n_rejected(self)       -> int:   return self._n_rejected\n    def\
+      \ get_sf_emitted(self)       -> bool:  return self._sf_emitted\n    def get_noise_power_dbfs(self)\
+      \ -> float:\n        return 10*np.log10(self._noise_power) if self._noise_power\
+      \ else float(\"nan\")"
+    affinity: ''
+    alias: ''
+    bandwidth: bw
+    capture_ms: '400'
+    comment: ''
+    cooldown_ms: '200'
+    maxoutbuf: '0'
+    min_score: '12'
+    minoutbuf: '0'
+    noise_alpha: '0.05'
+    pre_trigger_ms: '50'
+    samp_rate: samp_rate
+    sf_max: '12'
+    sf_min: '6'
+    threshold_db: '6'
+  states:
+    _io_cache: "('LoRa SF Estimator', 'lora_sf_estimator', [('samp_rate', '500000'),\
+      \ ('bandwidth', '125000'), ('sf_min', '5'), ('sf_max', '12'), ('threshold_db',\
+      \ '6.0'), ('pre_trigger_ms', '5.0'), ('capture_ms', '500.0'), ('min_score',\
+      \ '30.0'), ('cooldown_ms', '200.0'), ('noise_alpha', '0.05')], [('0', 'complex',\
+      \ 1)], [('0', 'float', 1), ('detect_out', 'message', 1)], '\\n    LoRa SF Estimator\
+      \ \u2014 trial-and-error dechirp, SF 5..12.\\n\\n    SF 6 and SF 7 scores are\
+      \ multiplied by 1.5 after the FFT before\\n    comparing against min_score and\
+      \ selecting the best SF.\\n\\n    ONE-SHOT: emits detect_out once, then goes\
+      \ idle.\\n    ', [])"
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [504, 264.0]
+    rotation: 0
+    state: enabled
+- name: iio_pluto_source_0
+  id: iio_pluto_source
+  parameters:
+    affinity: ''
+    alias: ''
+    bandwidth: '500000'
+    bbdc: 'True'
+    buffer_size: '65536'
+    comment: ''
+    filter: ''
+    filter_source: '''Auto'''
+    fpass: '0'
+    frequency: cen_freq
+    fstop: '0'
+    gain1: '''manual'''
+    len_tag_key: packet_len
+    manual_gain1: '30'
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    quadrature: 'True'
+    rfdc: 'True'
+    samplerate: samp_rate
+    type: fc32
+    uri: ''
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [8, 128.0]
+    rotation: 0
+    state: enabled
+- name: lora_rx_0
+  id: lora_rx
+  parameters:
+    affinity: ''
+    alias: lora_rx_0
+    bw: bw
+    comment: ''
+    cr: '1'
+    has_crc: 'True'
+    impl_head: 'False'
+    ldro: '2'
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    pay_len: '255'
+    print_rx: '[False,True]'
+    samp_rate: samp_rate
+    sf: sf_init
+    soft_decoding: 'True'
+    sync_word: '[0x12]'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [808, 184.0]
+    rotation: 0
+    state: enabled
+- name: low_pass_filter_0
+  id: low_pass_filter
+  parameters:
+    affinity: ''
+    alias: ''
+    beta: '6.76'
+    comment: ''
+    cutoff_freq: '500000'
+    decim: '1'
+    gain: '1'
+    interp: '1'
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    samp_rate: samp_rate
+    type: fir_filter_ccf
+    width: '10000'
+    win: window.WIN_HAMMING
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [280, 304.0]
+    rotation: 0
+    state: enabled
+- name: qtgui_number_sink_0
+  id: qtgui_number_sink
+  parameters:
+    affinity: ''
+    alias: ''
+    autoscale: 'False'
+    avg: '0'
+    color1: ("black", "black")
+    color10: ("black", "black")
+    color2: ("black", "black")
+    color3: ("black", "black")
+    color4: ("black", "black")
+    color5: ("black", "black")
+    color6: ("black", "black")
+    color7: ("black", "black")
+    color8: ("black", "black")
+    color9: ("black", "black")
+    comment: ''
+    factor1: '1'
+    factor10: '1'
+    factor2: '1'
+    factor3: '1'
+    factor4: '1'
+    factor5: '1'
+    factor6: '1'
+    factor7: '1'
+    factor8: '1'
+    factor9: '1'
+    graph_type: qtgui.NUM_GRAPH_HORIZ
+    gui_hint: ''
+    label1: ''
+    label10: ''
+    label2: ''
+    label3: ''
+    label4: ''
+    label5: ''
+    label6: ''
+    label7: ''
+    label8: ''
+    label9: ''
+    max: '12'
+    min: '-1'
+    name: '""'
+    nconnections: '1'
+    type: float
+    unit1: ''
+    unit10: ''
+    unit2: ''
+    unit3: ''
+    unit4: ''
+    unit5: ''
+    unit6: ''
+    unit7: ''
+    unit8: ''
+    unit9: ''
+    update_time: '0.10'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [792, 372.0]
+    rotation: 0
+    state: enabled
+- name: snippet_0
+  id: snippet
+  parameters:
+    alias: ''
+    code: self.lora_rx_0.set_top_block(self)
+    comment: ''
+    priority: '0'
+    section: main_after_init
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [624, 12.0]
+    rotation: 0
+    state: enabled
+
+connections:
+- [epy_block_0, '0', qtgui_number_sink_0, '0']
+- [epy_block_0, detect_out, lora_rx_0, set_sf]
+- [iio_pluto_source_0, '0', lora_rx_0, '0']
+- [iio_pluto_source_0, '0', low_pass_filter_0, '0']
+- [low_pass_filter_0, '0', epy_block_0, '0']
+
+metadata:
+  file_format: 1
+  grc_version: 3.10.12.0
